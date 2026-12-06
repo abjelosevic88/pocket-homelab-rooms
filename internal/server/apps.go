@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/abjelosevic88/pocket-homelab-core/sdk"
 	"github.com/abjelosevic88/pocket-homelab-rooms/internal/store"
 )
 
@@ -572,31 +573,26 @@ func (s *Server) handlePhotosList(w http.ResponseWriter, r *http.Request) {
 		s.appFail(w, appPhotos, err)
 		return
 	}
-	body := map[string]any{"filter": map[string]any{"trashedAt": map[string]any{"eq": nil}, "type": map[string]any{"eq": "IMAGE"}, "visibility": map[string]any{"eq": "timeline"}},
-		"size": 60, "withExif": false, "orderBy": map[string]any{"field": "fileCreatedAt", "direction": "desc"}}
-	path := "/api/v1/immich/search/metadata"
+	// Pocket Photos' library contract (photos/v1, sdk/photos.go)
+	notArchived := false
+	query := core.PhotoQuery{Kind: "image", Archived: &notArchived, Limit: 60, Cursor: r.URL.Query().Get("cursor")}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
-		body["query"] = q
-		path = "/api/v1/immich/search/smart"
+		query.Text, query.Match = q, "smart"
 	}
-	if c := r.URL.Query().Get("cursor"); c != "" {
-		body["cursor"] = c
-	}
-	res, err := postJSONTo(ctx, sib, path, body)
+	res, err := postJSONTo(ctx, sib, core.PhotosSearchPath, query)
 	if err != nil {
 		s.appFail(w, appPhotos, err)
 		return
 	}
-	assets := obj(res, "assets")
 	out := []map[string]any{}
-	for _, m := range rows(assets["items"]) {
+	for _, m := range rows(res["items"]) {
 		id := str(m, "id")
 		if !reUUID.MatchString(id) {
 			continue
 		}
-		out = append(out, map[string]any{"id": id, "name": str(m, "originalFileName"), "date": day10(m["fileCreatedAt"]), "thumb_url": "/api/v1/apps/photos/" + id + "/image"})
+		out = append(out, map[string]any{"id": id, "name": str(m, "name"), "date": day10(m["taken_at"]), "thumb_url": "/api/v1/apps/photos/" + id + "/image"})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"photos": out, "cursor": assets["nextCursor"]})
+	writeJSON(w, http.StatusOK, map[string]any{"photos": out, "cursor": res["next"]})
 }
 
 // handlePhotoImage relays a picture from Pocket Photos (the browser cannot send the token).
@@ -616,7 +612,7 @@ func (s *Server) handlePhotoImage(w http.ResponseWriter, r *http.Request) {
 	if size != "preview" {
 		size = "thumbnail"
 	}
-	b, ctype, err := sib.client.Bytes(ctx, "/api/v1/immich/assets/"+id+"/thumbnail", url.Values{"size": {size}}, 16<<20)
+	b, ctype, err := sib.client.Bytes(ctx, core.PhotoThumbnailPath(id, size), nil, 16<<20)
 	if err != nil {
 		s.appFail(w, appPhotos, err)
 		return
@@ -640,7 +636,7 @@ func (s *Server) handlePhotoCopy(w http.ResponseWriter, r *http.Request) {
 		s.appFail(w, appPhotos, err)
 		return
 	}
-	b, _, err := sib.client.Bytes(ctx, "/api/v1/immich/assets/"+id+"/thumbnail", url.Values{"size": {"preview"}}, maxPhoto)
+	b, _, err := sib.client.Bytes(ctx, core.PhotoThumbnailPath(id, "preview"), nil, maxPhoto)
 	if err != nil {
 		s.appFail(w, appPhotos, err)
 		return
